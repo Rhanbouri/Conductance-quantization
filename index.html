@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quantized Conductance Simulation</title>
+    <!-- Three.js CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap');
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            background-color: #f4f7f6;
+            color: #333;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 340px;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255,255,255,0.8);
+            max-height: 90vh;
+            overflow-y: auto;
+        }
+
+        h1 {
+            font-size: 1.1rem;
+            margin: 0 0 10px 0;
+            color: #1a1a1a;
+            font-weight: 700;
+        }
+
+        p {
+            font-size: 0.85rem;
+            line-height: 1.5;
+            color: #555;
+            margin-bottom: 15px;
+        }
+
+        .highlight {
+            color: #2980b9;
+            font-weight: 600;
+        }
+
+        /* Graph Container */
+        #graph-container {
+            width: 100%;
+            height: 140px;
+            background: #fff;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            margin-top: 15px;
+            position: relative;
+        }
+        
+        canvas#graph-canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        /* Controls */
+        .control-group {
+            margin-top: 20px;
+            background: #f8f9fa;
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #eee;
+        }
+
+        label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.8rem;
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: #444;
+        }
+
+        input[type=range] {
+            width: 100%;
+            cursor: pointer;
+        }
+
+        .citation {
+            font-size: 0.7rem;
+            color: #999;
+            margin-top: 15px;
+            border-top: 1px solid #eee;
+            padding-top: 10px;
+            font-style: italic;
+        }
+
+        #readout {
+            font-family: 'Courier New', monospace;
+            margin-top: 10px;
+            font-size: 0.9rem;
+            color: #2980b9;
+            font-weight: bold;
+            text-align: center;
+            background: #eef5f9;
+            padding: 8px;
+            border-radius: 4px;
+        }
+
+        .legend {
+            display: flex;
+            gap: 10px;
+            font-size: 0.75rem;
+            margin-top: 10px;
+        }
+        .legend-item { display: flex; align-items: center; gap: 4px; }
+        .dot { width: 8px; height: 8px; border-radius: 50%; }
+        .dot.blue { background: #2980b9; }
+        .dot.red { background: #e74c3c; }
+
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h1>Quantized Conductance</h1>
+        <p>
+            Interactive model based on <em>van Wees et al. (1988)</em>.
+            In a GaAs-AlGaAs 2D Electron Gas, a split-gate creates a ballistic constriction (Quantum Point Contact).
+        </p>
+        <p>
+            As the constriction widens, conductance ($G$) doesn't increase smoothly, but in discrete integer steps of <span class="highlight">2e²/h</span>.
+        </p>
+
+        <div class="control-group">
+            <label>
+                <span>Gate Voltage (Width)</span>
+                <span id="width-val">0 nm</span>
+            </label>
+            <input type="range" id="width-slider" min="0" max="100" value="15" step="0.5">
+            <div id="readout">G = 0 × (2e²/h)</div>
+        </div>
+
+        <div id="graph-container">
+            <canvas id="graph-canvas"></canvas>
+        </div>
+
+        <div class="legend">
+            <div class="legend-item"><div class="dot blue"></div> Electrons</div>
+            <div class="legend-item"><div class="dot red"></div> Wave Modes</div>
+        </div>
+
+        <div class="citation">
+            Visualization of PRL 60, 848 (1988).<br>
+            Ballistic Transport & Subband quantization.
+        </div>
+    </div>
+
+    <div id="canvas-container"></div>
+
+<script>
+    // --- 1. SCENE SETUP ---
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#f4f7f6');
+    scene.fog = new THREE.Fog('#f4f7f6', 20, 60);
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 18, 22);
+    camera.lookAt(0, 0, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.05;
+    controls.maxPolarAngle = Math.PI / 2 - 0.1;
+    controls.minDistance = 10;
+    controls.maxDistance = 50;
+
+    // --- 2. LIGHTING ---
+    const ambientLight = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.85);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.7);
+    dirLight.position.set(15, 25, 10);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 0.5;
+    dirLight.shadow.camera.far = 50;
+    dirLight.shadow.camera.left = -20;
+    dirLight.shadow.camera.right = 20;
+    dirLight.shadow.camera.top = 20;
+    dirLight.shadow.camera.bottom = -20;
+    scene.add(dirLight);
+
+    // --- 3. OBJECTS ---
+
+    // Materials
+    const materialFloor = new THREE.MeshStandardMaterial({ 
+        color: 0xffffff, 
+        roughness: 0.9,
+        side: THREE.DoubleSide
+    });
+    
+    // Using a metallic look for the gates
+    const materialGate = new THREE.MeshStandardMaterial({ 
+        color: 0x95a5a6, 
+        roughness: 0.3, 
+        metalness: 0.6 
+    });
+    
+    const materialElectron = new THREE.MeshBasicMaterial({ color: 0x2980b9 });
+    const materialWave = new THREE.LineBasicMaterial({ color: 0xe74c3c, linewidth: 2 });
+    
+    // 2DEG Floor (The GaAs Heterostructure)
+    const planeGeometry = new THREE.PlaneGeometry(80, 80);
+    const plane = new THREE.Mesh(planeGeometry, materialFloor);
+    plane.rotation.x = -Math.PI / 2;
+    plane.receiveShadow = true;
+    scene.add(plane);
+
+    // Grid Helper for context
+    const grid = new THREE.GridHelper(80, 40, 0xd0d0d0, 0xeaeaea);
+    scene.add(grid);
+
+    // The Split Gates
+    const gateGeo = new THREE.BoxGeometry(5, 1.5, 12); // Slightly larger gates
+    const gateL = new THREE.Mesh(gateGeo, materialGate);
+    const gateR = new THREE.Mesh(gateGeo, materialGate);
+    
+    gateL.castShadow = true; gateL.receiveShadow = true;
+    gateR.castShadow = true; gateR.receiveShadow = true;
+
+    // Initial Positions (y is up)
+    gateL.position.set(0, 0.75, -7);
+    gateR.position.set(0, 0.75, 7);
+
+    scene.add(gateL);
+    scene.add(gateR);
+
+    // Electron Particles System
+    const particleCount = 150;
+    const particles = [];
+    const particleGeo = new THREE.SphereGeometry(0.15, 8, 8);
+
+    for(let i=0; i<particleCount; i++) {
+        const mesh = new THREE.Mesh(particleGeo, materialElectron);
+        // Start them off-screen or randomly placed
+        mesh.position.set( -30 + Math.random()*10, 0.2, (Math.random()-0.5)*10 );
+        mesh.visible = false; 
+        scene.add(mesh);
+        particles.push({
+            mesh: mesh,
+            speed: 0.15 + Math.random() * 0.1,
+            offsetZ: 0, // Target Z in the channel
+            active: false
+        });
+    }
+
+    // Wave Modes Visualizer Group
+    const waveGroup = new THREE.Group();
+    scene.add(waveGroup);
+
+    // --- 4. PHYSICS LOGIC ---
+    
+    // Simulation Constants
+    // Mapping: Slider 0-100 => Gap 0-10 World Units.
+    // Lambda_F (Fermi Wavelength) is the critical scale.
+    // In paper, first step is around W = Lambda_F/2 approx.
+    // Let's set Lambda_F such that we get a few steps within the slider range.
+    const LAMBDA_F = 2.0; 
+    let currentWidth = 0;
+    let nChannels = 0;
+
+    const slider = document.getElementById('width-slider');
+    const widthValDisplay = document.getElementById('width-val');
+    const readout = document.getElementById('readout');
+
+    // Graph Setup
+    const graphCanvas = document.getElementById('graph-canvas');
+    const ctx = graphCanvas.getContext('2d');
+    
+    function resizeGraph() {
+        // Handle High DPI displays
+        const dpr = window.devicePixelRatio || 1;
+        const rect = graphCanvas.getBoundingClientRect();
+        graphCanvas.width = rect.width * dpr;
+        graphCanvas.height = rect.height * dpr;
+        ctx.scale(dpr, dpr);
+    }
+    
+    // Call once and on resize
+    resizeGraph();
+
+    function drawGraph() {
+        const rect = graphCanvas.getBoundingClientRect();
+        const w = rect.width;
+        const h = rect.height;
+        ctx.clearRect(0,0,w,h);
+
+        // Styling
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const paddingLeft = 35;
+        const paddingBottom = 25;
+        const graphW = w - paddingLeft - 10;
+        const graphH = h - paddingBottom - 10;
+
+        // Axes
+        ctx.strokeStyle = '#aaa';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        // Y Axis
+        ctx.moveTo(paddingLeft, 10); 
+        ctx.lineTo(paddingLeft, h - paddingBottom);
+        // X Axis
+        ctx.lineTo(w - 10, h - paddingBottom); 
+        ctx.stroke();
+
+        // Labels
+        ctx.fillStyle = '#777';
+        ctx.font = '10px Inter';
+        ctx.textAlign = 'center';
+        ctx.fillText("Width (Vg)", paddingLeft + graphW/2, h - 5);
+        
+        ctx.save();
+        ctx.translate(10, 10 + graphH/2);
+        ctx.rotate(-Math.PI/2);
+        ctx.fillText("G (2e²/h)", 0, 0);
+        ctx.restore();
+
+        // Draw Steps
+        ctx.strokeStyle = '#2980b9';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+
+        const maxSlider = 100;
+        const maxSimWidth = 10; // Corresponds to slider=100
+        const maxChannels = Math.floor((2 * maxSimWidth) / LAMBDA_F); // approx 10
+        
+        // Scales
+        const scaleX = graphW / maxSlider;
+        const scaleY = graphH / (maxChannels + 1);
+
+        let currentY = h - paddingBottom;
+        ctx.moveTo(paddingLeft, currentY);
+
+        for(let i=0; i<=maxSlider; i++) {
+            const simWidth = (i / 100) * maxSimWidth; 
+            // Physics Formula: N = Floor[ 2 * Width / Lambda_F ]
+            // Note: The factor 2 comes from k_F * W / pi, where k_F = 2pi/lambda
+            // So k_F * W / pi = (2pi/lambda)*W/pi = 2W/lambda.
+            const channels = Math.floor( (2 * simWidth) / LAMBDA_F );
+            
+            const targetY = (h - paddingBottom) - (channels * scaleY);
+            const drawX = paddingLeft + (i * scaleX);
+
+            // Step logic: horizontal then vertical
+            ctx.lineTo(drawX, currentY);
+            ctx.lineTo(drawX, targetY);
+            
+            currentY = targetY;
+        }
+        ctx.stroke();
+
+        // Draw Current Position Dot
+        const currentSliderPos = parseFloat(slider.value);
+        const indicatorX = paddingLeft + (currentSliderPos * scaleX);
+        const indicatorY = (h - paddingBottom) - (nChannels * scaleY);
+
+        ctx.fillStyle = '#e74c3c';
+        ctx.beginPath();
+        ctx.arc(indicatorX, indicatorY, 5, 0, Math.PI*2);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(indicatorX, indicatorY, 2, 0, Math.PI*2);
+        ctx.fill();
+    }
+
+
+    function updatePhysics() {
+        const sliderVal = parseFloat(slider.value);
+        // Map slider (0-100) to World Width (0 - 10 units)
+        const gap = (sliderVal / 100) * 10; 
+        
+        // Update Gates
+        // GateL z center = -gap/2 - (gateDepth/2). Gate depth is 12 (z-dimension)
+        // Wait, box geometry z=12. Half is 6.
+        // If gap is 2, left edge of R gate is at z=1. Center is at 1+6 = 7.
+        // Left gate right edge is at z=-1. Center is at -1-6 = -7.
+        
+        const gateHalfWidth = 6; // Half of z-dimension (12)
+        const halfGap = gap / 2;
+
+        // Smoothly interpolate gate positions for visuals
+        const targetZL = -halfGap - gateHalfWidth;
+        const targetZR = halfGap + gateHalfWidth;
+
+        gateL.position.z += (targetZL - gateL.position.z) * 0.1;
+        gateR.position.z += (targetZR - gateR.position.z) * 0.1;
+
+        // Calculate Quantization State
+        nChannels = Math.floor( (2 * gap) / LAMBDA_F );
+        
+        // Update UI Text
+        // Arbitrary scale: 1 unit = ~36nm to match paper max width 360nm approx
+        const nmWidth = Math.round(gap * 36); 
+        widthValDisplay.innerText = nmWidth + " nm"; 
+        readout.innerHTML = `G = <span style="font-size:1.2em">${nChannels}</span> × (2e²/h)`;
+
+        drawGraph();
+        updateWaves(gap, nChannels);
+        updateParticles(gap, nChannels);
+    }
+
+    function updateWaves(width, channels) {
+        // Rebuild waves if channel count changes or width changes significantly
+        // For performance, we clear and redraw every frame is okay for low count
+        
+        while(waveGroup.children.length > 0){ 
+            waveGroup.remove(waveGroup.children[0]); 
+        }
+
+        if(channels === 0) return;
+
+        // Draw sine waves representing transverse standing waves
+        // Only draw inside the constriction (x: -2.5 to 2.5)
+        const xStart = -2.5;
+        const xEnd = 2.5;
+        const segmentCount = 40;
+        
+        for (let n = 1; n <= channels; n++) {
+            const points = [];
+            
+            // "Streamline" Visualization
+            // Instead of drawing the literal wavefunction (which is hard to interpret in 3D),
+            // We draw "lanes" or "nodes" that represent the allowed paths.
+            // If n=1, 1 lane in center.
+            // If n=2, 2 lanes.
+            // Z position = -W/2 + (n_i * W / (N+1)) ? No, that's classical distribution.
+            // Quantum nodes are at sin(n*pi*y/W).
+            // Let's just distribute lines evenly to represent the modes visually.
+            
+            const zCenter = -width/2 + (width * n / (channels + 1));
+            
+            for (let i = 0; i <= segmentCount; i++) {
+                const x = xStart + (xEnd - xStart) * (i / segmentCount);
+                
+                // Add a gentle sine wave oscillation to the line itself to imply "waveness"
+                // Frequency increases with mode number n
+                const time = Date.now() * 0.003;
+                const waveY = Math.sin(x * (2 + n*0.5) - time) * 0.15; 
+                
+                // Taper the ends (opacity logic simulated by y-height)
+                // We want them to fade in/out at the constriction edges
+                // Simple taper of height
+                const taper = Math.sin( Math.PI * (i/segmentCount) ); 
+                
+                points.push(new THREE.Vector3(x, 0.5 + waveY*taper, zCenter));
+            }
+            const geometry = new THREE.BufferGeometry().setFromPoints(points);
+            const line = new THREE.Line(geometry, materialWave);
+            waveGroup.add(line);
+        }
+    }
+
+    function updateParticles(width, channels) {
+        particles.forEach(p => {
+            // 1. PINCH OFF LOGIC
+            if (channels === 0) {
+                // If pinched off, reflect particles or hide them
+                if (p.mesh.position.x > -5 && p.mesh.position.x < 0) {
+                     // "Reflect" visually by resetting
+                     p.mesh.position.x = -30 - Math.random()*10;
+                }
+                // Hide particles already inside/past
+                if(p.mesh.position.x > 0) p.mesh.visible = false;
+                
+                // Show particles waiting at source
+                if(p.mesh.position.x < -5) p.mesh.visible = true;
+                
+                // Move them slowly
+                if(p.mesh.visible) {
+                    p.mesh.position.x += p.speed * 0.5;
+                    // Reset if they hit the barrier
+                    if(p.mesh.position.x > -5) p.mesh.position.x = -30;
+                }
+                return;
+            }
+
+            // 2. ACTIVE LOGIC
+            // Respawn logic
+            if (!p.mesh.visible || p.mesh.position.x > 30) {
+                p.mesh.visible = true;
+                p.mesh.position.x = -30 - Math.random() * 20;
+                
+                // Assign to a random available channel
+                const channelIdx = Math.floor(Math.random() * channels) + 1;
+                // Target Z is center of that "lane"
+                p.offsetZ = -width/2 + (width * channelIdx / (channels + 1));
+                
+                // Random start Z (reservoir is wide)
+                p.mesh.position.z = (Math.random()-0.5) * 20;
+            }
+
+            // Move
+            p.mesh.position.x += p.speed;
+
+            // Constrain Z logic (Adiabatic narrowing)
+            // Constriction is roughly from x = -4 to 4
+            if (p.mesh.position.x > -10 && p.mesh.position.x < 10) {
+                // Taper factor: 0 outside, 1 inside
+                // Simple Gaussian-ish weight
+                // As x approaches 0, we force Z to p.offsetZ
+                
+                // Distance from center
+                const dist = Math.abs(p.mesh.position.x);
+                let attraction = 0;
+                
+                if(dist < 3) attraction = 0.2; // Strong pull inside
+                else if(dist < 8) attraction = 0.05; // Weak pull entering
+                
+                // Lerp towards channel lane
+                p.mesh.position.z += (p.offsetZ - p.mesh.position.z) * attraction;
+            } else {
+                // Outside (Exit/Entry), slight diffusion
+                p.mesh.position.z += (Math.random()-0.5)*0.2;
+            }
+        });
+    }
+
+    // --- 5. ANIMATION LOOP ---
+    function animate() {
+        requestAnimationFrame(animate);
+        updatePhysics();
+        controls.update();
+        renderer.render(scene, camera);
+    }
+
+    // Handle Resize
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        resizeGraph();
+        drawGraph();
+    });
+
+    animate();
+
+</script>
+</body>
+</html>
